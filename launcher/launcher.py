@@ -79,31 +79,36 @@ def find_chrome():
 # Chromium yang jalan versi Y (mis. "156.0.8078.4") -> mismatch = red flag
 # untuk detector yang korelasikan TLS/JA3 dengan versi browser.
 # Solusi: deteksi versi REAL dari binary, sinkronkan identitas sebelum inject.
-_REAL_CHROME_VERSION_CACHE = None
+# F7 (2026-12-04): cache PER-PATH binary (dulu satu cache global —
+# panggilan pertama menang untuk semua binary berikutnya; proses GUI/API
+# hidup lama -> profil kernel 152 vs lain dapat versi yang salah).
+_REAL_CHROME_VERSION_CACHE = {}
 
 
 def get_real_chrome_version(chrome_path=None):
     """Deteksi versi Chromium aktual dari binary. Return "156.0.8078.4" atau None.
 
-    Di-cache per proses (binary tidak ganti saat runtime).
+    Di-cache per path binary (binary tidak ganti saat runtime).
     """
-    global _REAL_CHROME_VERSION_CACHE
-    if _REAL_CHROME_VERSION_CACHE is not None:
-        return _REAL_CHROME_VERSION_CACHE
     try:
         path = chrome_path or find_chrome()
+    except Exception:
+        return None
+    if path in _REAL_CHROME_VERSION_CACHE:
+        return _REAL_CHROME_VERSION_CACHE[path]
+    version = None
+    try:
         out = subprocess.run([path, "--version"], capture_output=True,
                              text=True, timeout=10).stdout or ""
         # "Google Chrome for Testing 156.0.8078.4" / "Chromium 156.0.8078.4"
         import re
         m = re.search(r"(\d+)\.(\d+)\.(\d+)\.(\d+)", out)
         if m:
-            _REAL_CHROME_VERSION_CACHE = m.group(0)
-            return _REAL_CHROME_VERSION_CACHE
+            version = m.group(0)
     except Exception:
-        pass
-    _REAL_CHROME_VERSION_CACHE = None
-    return None
+        version = None
+    _REAL_CHROME_VERSION_CACHE[path] = version
+    return version
 
 
 def sync_identity_chrome_version(ident, real_version=None):
@@ -221,12 +226,31 @@ def _consistent_fallback_identity(profile):
         return new_identity()
 
 
+def _log_profile_issue(profile, msg):
+    """F19 (2026-12-04): catat kegagalan jalur injeksi ke log profil
+    (<user_data_dir>/fingerprint.log) — sebelumnya except: pass membuat
+    lapisan spoof hilang diam-diam tanpa catatan."""
+    try:
+        pid = (profile or {}).get("id")
+        if not pid:
+            return
+        udd = os.path.join(BROWSER_PROFILES_DIR, pid)
+        os.makedirs(udd, exist_ok=True)
+        with open(os.path.join(udd, "fingerprint.log"), "a") as lf:
+            lf.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [launcher] {msg}\n")
+    except Exception:
+        pass
+
+
 def build_fingerprint_js(profile, identity_override=None, chrome_path=None):
     from fingerprint import spoof_js, spoof_js_extra
     from fingerprint.mobile import mobile_spoof_js_from_dict
     from fingerprint.mobile_devices import mobile_gpu_spoof_js
     fp = profile.get("fingerprint", {})
-    features = {k: v for k, v in fp.get("features", {}).items() if v}
+    # F10 (2026-12-04): JANGAN filter falsy — GUI menyimpan False eksplisit
+    # untuk flag yang dimatikan user; filter lama membuangnya lalu _fon()
+    # menganggap flag tak-ada = ON (semua flag selalu ON).
+    features = dict(fp.get("features", {}) or {})
     # Prioritas: override (test sekali) > identity tersimpan > generate baru
     stored = identity_override or fp.get("identity")
     ident = _runtime_identity(stored) if stored else _consistent_fallback_identity(profile)
@@ -242,8 +266,9 @@ def build_fingerprint_js(profile, identity_override=None, chrome_path=None):
             if chrome_path:
                 real = get_real_chrome_version(chrome_path)
             sync_identity_chrome_version(ident, real)
-        except Exception:
-            pass
+        except Exception as e:
+            # F19: gagal sync = UA/binary mismatch — catat, jangan diam.
+            _log_profile_issue(profile, f"sync_identity_chrome_version gagal: {e}")
     # P-08 (bonus): isi geo_lat/geo_lon dari timezone bila identity tidak
     # punya (identitas mobile + manual lama). Tanpa ini network.py jatuh ke
     # default Singapore (1.3521, 103.8198) walau timezone bilang Tokyo.
@@ -256,24 +281,46 @@ def build_fingerprint_js(profile, identity_override=None, chrome_path=None):
                     ident.setdefault("geo_lat", _lat)
                     ident.setdefault("geo_lon", _lon)
                     break
-        except Exception:
-            pass
-    tz = fp.get("timezone", "Asia/Jakarta") if not stored else ident.get("timezone", "Asia/Jakarta")
-    loc = fp.get("locale") if not stored else ident.get("locale")
+        except Exception as e:
+            _log_profile_issue(profile, f"isi geo_lat/geo_lon gagal: {e}")
+    # F9 (2026-12-04): TZ/locale EFEKTIF = ident -> fallback setting profil
+    # (fp) -> default. Sebelumnya identity tersimpan tanpa kunci timezone
+    # dipaksa "Asia/Jakarta" untuk JS sementara env TZ kosong (browser
+    # jalan UTC) — mismatch persis bug F7 yang bisa kambuh. Nilai efektif
+    # ditulis balik ke ident supaya env TZ/LANG di _launch_profile_inner
+    # memakai nilai yang SAMA dengan yang diklaim JS.
+    tz = ident.get("timezone") or fp.get("timezone") or "Asia/Jakarta"
+    loc = ident.get("locale") or fp.get("locale")
+    ident["timezone"] = tz
+    if loc:
+        ident["locale"] = loc
     if ident.get("is_mobile"):
         js = mobile_spoof_js_from_dict(ident, timezone=tz, locale=loc)
         try:
             js += "\n" + mobile_gpu_spoof_js(ident.get("chipset", ""))
-        except Exception:
-            pass
+        except Exception as e:
+            # F19: lapisan GPU mobile hilang — catat, jangan diam.
+            _log_profile_issue(profile, f"mobile_gpu_spoof_js gagal: {e}")
+        # F1 (2026-12-04): jalur mobile dulu TIDAK dapat blok WebRTC sama
+        # sekali. Flag --force-webrtc-ip-handling-policy (build_launch_args)
+        # menutup UDP untuk semua profil; blok JS getUserMedia kini ikut
+        # ditempel ke mobile juga (self-contained, hormati fp_webrtc_block).
+        try:
+            from fingerprint.network import spoof_js_webrtc_block
+            from fingerprint._common import _fon
+            if _fon(features, "fp_webrtc_block"):
+                js += "\n" + spoof_js_webrtc_block()
+        except Exception as e:
+            _log_profile_issue(profile, f"spoof_js_webrtc_block (mobile) gagal: {e}")
     else:
         # P0#3: seed stabil dari profile id (bukan random per launch)
         js = spoof_js(ident, timezone=tz, locale=loc, features=features,
                       seed=_profile_seed(profile))
         try:
             js += "\n" + spoof_js_extra(features if features else None)
-        except Exception:
-            pass
+        except Exception as e:
+            # F19: lapisan extra (WebRTC block) hilang — catat, jangan diam.
+            _log_profile_issue(profile, f"spoof_js_extra gagal: {e}")
     # P-03 (2026-11-07): NO document.title prefix. The old code prepended
     # '[StealthXGM] <profile>' to every page title via MutationObserver —
     # readable by any site's JS, leaking both the tool name and the profile
@@ -448,7 +495,7 @@ def _strip_proxy_creds(proxy_server):
 
 
 def build_launch_args(profile, debug_port, chrome_path, headless, ext_path=None,
-                       user_ext_paths=None, proxy_resolved=None):
+                       user_ext_paths=None, proxy_resolved=None, window_size=None):
     user_data_dir = os.path.join(BROWSER_PROFILES_DIR, profile["id"])
     os.makedirs(user_data_dir, exist_ok=True)
     if proxy_resolved is not None:
@@ -507,7 +554,27 @@ def build_launch_args(profile, debug_port, chrome_path, headless, ext_path=None,
         "--no-sandbox",
         # keep localhost CDP reachable when a proxy is set
         "--proxy-bypass-list=localhost,127.0.0.1",
+        # F1 (2026-12-04): WebRTC IP handling — UDP hanya lewat proxy
+        # (SOCKS5) atau diblokir; tidak ada kandidat host/srflx IP asli.
+        # WebRTC tetap berfungsi (bukan blokir total). Berlaku semua
+        # profil termasuk mobile. Pengganti throw-block JS lama yang
+        # justru jadi tell (lihat fingerprint/network.py).
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     ]
+    # F13 (2026-12-04): ukuran jendela dari viewport identitas. Sebelumnya
+    # --window-size tidak pernah dipasang: innerWidth/innerHeight identik
+    # untuk semua profil (tell lintas profil) dan identitas layar pendek
+    # mendapat jendela lebih tinggi dari layar yang diklaim. window_size =
+    # (w, h) yang sudah di-clamp pemanggil ke ukuran layar klaim. Catatan:
+    # display Xvfb harus >= jendela ini — Chrome meng-clamp jendela ke
+    # display (lihat README "Known gaps").
+    if window_size:
+        try:
+            _ww, _wh = int(window_size[0]), int(window_size[1])
+            if _ww > 0 and _wh > 0:
+                args.append(f"--window-size={_ww},{_wh}")
+        except Exception:
+            pass
     if proxy_server == "env":
         pass  # inherit HTTP_PROXY/HTTPS_PROXY from environment
     elif proxy_server:
@@ -1302,11 +1369,51 @@ def _launch_profile_inner(profile, headless=False, url=None, debug_port=None,
                 user_exts.append(auth_ext_dir)
         except Exception:
             pass
+    # F13 (2026-12-04): window-size dari viewport identitas, di-clamp ke
+    # ukuran layar yang diklaim (jendela tidak boleh lebih besar dari
+    # layar — mustahil di device asli).
+    _win_size = None
+    try:
+        _vp = ident.get("vp")
+        if _vp:
+            _vw, _vh = int(_vp[0]), int(_vp[1])
+            _sw = int(ident.get("screen_w") or _vw)
+            _sh = int(ident.get("screen_h") or _vh)
+            _win_size = (min(_vw, _sw), min(_vh, _sh))
+    except Exception:
+        _win_size = None
     args, user_data_dir, proxy_note = build_launch_args(
         profile, port, chrome, headless,
         ext_path=brand_ext_dir,
         user_ext_paths=user_exts,
-        proxy_resolved=(proxy_server, proxy_note))
+        proxy_resolved=(proxy_server, proxy_note),
+        window_size=_win_size)
+
+    # F17 (2026-12-04): cek geo-sync saat launch (non-blocking). Sebelumnya
+    # check_geo_mismatch hanya dipanggil endpoint sync-geo — ganti negara
+    # proxy tanpa sync = launch dengan TZ/IP mismatch diam-diam. Warning
+    # dicatat ke launch_warnings.log di user-data-dir + diteruskan di
+    # dict hasil launch; launch TIDAK digagalkan.
+    geo_warning = None
+    try:
+        _gui_dir = os.path.join(ANTIBROWSER_DIR, "gui")
+        if _gui_dir not in sys.path:
+            sys.path.insert(0, _gui_dir)
+        import geo_sync as _geo_sync
+        import proxy_pools as _pp
+        _pool_id = (profile.get("proxy") or {}).get("pool_id")
+        _pool = _pp.get_pool(_pool_id) if _pool_id else None
+        if _pool:
+            geo_warning = _geo_sync.check_geo_mismatch(profile, _pool)
+        if geo_warning:
+            try:
+                with open(os.path.join(user_data_dir, "launch_warnings.log"), "a") as _wf:
+                    _wf.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [launcher] "
+                              f"geo mismatch: {geo_warning.get('message', geo_warning)}\n")
+            except Exception:
+                pass
+    except Exception:
+        geo_warning = None
 
     # headful without a display? auto-wrap with Xvfb (VM has no screen)
     if not headless and not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
@@ -1319,7 +1426,12 @@ def _launch_profile_inner(profile, headless=False, url=None, debug_port=None,
     # di-spoof via JS — perbaikan nyata, berlaku untuk semua situs.
     _env = dict(os.environ)
     try:
-        _tz = (ident or {}).get("timezone")
+        # F9 (2026-12-04): fallback ke timezone setting profil bila ident
+        # tidak punya — nilai yang sama dengan TZ efektif di
+        # build_fingerprint_js (ident -> fp -> default), supaya browser
+        # tidak jalan UTC sementara JS mengklaim TZ lain.
+        _tz = (ident or {}).get("timezone") or \
+            profile.get("fingerprint", {}).get("timezone")
         if _tz:
             _env["TZ"] = _tz
     except Exception:
@@ -1441,6 +1553,9 @@ def _launch_profile_inner(profile, headless=False, url=None, debug_port=None,
         "cookies_failed": cookie_report.get("failed", 0),
         "headless": headless,
         "daemon_retries": daemon_retries,
+        # F17 (2026-12-04): warning geo mismatch (None bila konsisten /
+        # tidak bisa dicek) — launch tetap jalan, pemanggil bisa tampilkan.
+        "geo_warning": geo_warning,
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "status": "Active",
     }

@@ -7,28 +7,19 @@ from .network import spoof_js_webrtc_block
 
 
 def spoof_js_iframe_patch() -> str:
-    """Patch iframe detection — bot sering kedetect lewat cross-origin iframe.
+    """DIHAPUS (F2, 2026-12-04) — patch ini SALAH di dalam iframe.
 
-    Diadopsi dari identity_kit/layers/stealth_extra.py generate_iframe_patch_js().
-    Feature flag: fp_iframe_patch (default ON).
+    Override window.top/parent -> window, frameElement -> null, dan
+    window.length -> 0 dulu jalan di SEMUA frame (extension all_frames +
+    add_init_script per-frame). Di dalam iframe asli, `top === self` dan
+    `length === 0` padahal ada iframe adalah bohong yang bisa dicek situs
+    (AUDIT M-10; juga bisa merusak situs/CAPTCHA). Konsistensi realm
+    iframe sudah ditangani trap toString cross-realm
+    (fingerprint/navigator.py section_tostring_trap), jadi tidak ada
+    pengganti yang dibutuhkan. Fungsi dipertahankan sebagai no-op untuk
+    kompatibilitas API/flag fp_iframe_patch.
     """
-    return """
-(() => {
-    // Patch window.length (jumlah iframe) — website ngecek ini buat deteksi embed
-    try {
-        Object.defineProperty(window, 'length', {get: () => 0, configurable: true});
-    } catch(e) {}
-    // Patch frameElement — harus null buat cross-origin
-    try {
-        Object.defineProperty(window, 'frameElement', {get: () => null, configurable: true});
-    } catch(e) {}
-    // Patch window.top === window.self (harus true untuk top-level)
-    try {
-        Object.defineProperty(window, 'top', {get: () => window, configurable: true});
-        Object.defineProperty(window, 'parent', {get: () => window, configurable: true});
-    } catch(e) {}
-})();
-"""
+    return ""
 
 
 

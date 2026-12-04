@@ -33,6 +33,9 @@ _TZ_TO_LOCALE = {
     "Europe/Paris": "fr-FR", "Europe/Amsterdam": "nl-NL",
     "Europe/Madrid": "es-ES", "Europe/Rome": "it-IT",
     "Europe/Lisbon": "pt-PT", "Europe/Stockholm": "sv-SE",
+    # F8 (2026-12-04): Europe/Warsaw dulu hilang (geo.py _COUNTRY_GEO
+    # punya pl -> Europe/Warsaw) — profil proxy Polandia jatuh ke en-US.
+    "Europe/Warsaw": "pl-PL",
     "Australia/Sydney": "en-AU", "Pacific/Auckland": "en-NZ",
     "Africa/Johannesburg": "en-ZA",
 }
@@ -81,7 +84,20 @@ def spoof_js(ident, timezone="Asia/Jakarta", locale=None, features=None, seed=No
   const seed = %d;
   let s = seed;
   const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return (s / 4294967296) - 0.5; };
-  const noise = (arr, eps) => { for (let i = 0; i < arr.length; i++) arr[i] += rnd() * eps; };
+  // F3 (2026-12-04): noise AnalyserNode HARUS fungsi murni (seed, indeks).
+  // Sebelumnya noise() memakai rnd() sekuensial — dua panggilan berturut
+  // pada sinyal yang sama menghasilkan noise BERBEDA (Chrome asli identik;
+  // detector cukup memanggil dua kali dan membandingkan). _noiseAt(i):
+  // input sama -> output sama, stabil antar panggilan & antar sesi.
+  const _noiseAt = (i) => {
+    let _h = (seed ^ (i * 2654435761)) >>> 0;
+    _h = (_h * 1664525 + 1013904223) >>> 0;
+    _h ^= _h >>> 15;
+    _h = (_h * 2246822519) >>> 0;
+    _h ^= _h >>> 13;
+    return ((_h >>> 0) / 4294967296) - 0.5;
+  };
+  const noise = (arr, eps) => { for (let i = 0; i < arr.length; i++) arr[i] += _noiseAt(i) * eps; };
   // F6 (2026-11-08): _mp fallback kalau fp_tostring_trap OFF.
   // Section tostring_trap akan REASSIGN ini ke marker asli (bukan redeclare —
   // redeclare const = SyntaxError). Tanpa fallback, _mp() = ReferenceError.
@@ -132,6 +148,18 @@ def spoof_js(ident, timezone="Asia/Jakarta", locale=None, features=None, seed=No
       const _g = _nf(function() { return val; }, 'get ' + prop, 0, _check);
       Object.defineProperty(obj, prop, { get: _g, configurable: true });
     } catch(e) {}
+  };
+  // F11 (2026-12-04): _proto — tempelkan prototype interface asli ke objek
+  // spoof supaya `x instanceof GPU/StorageManager/...` true seperti Chrome
+  // asli (objek literal polos gagal instanceof — AUDIT M-09). Pola sama
+  // seperti section_plugins (Plugin/MimeType). No-op bila interface tidak
+  // ada di realm ini.
+  const _proto = (obj, ifaceName) => {
+    try {
+      const _I = window[ifaceName];
+      if (_I && _I.prototype) Object.setPrototypeOf(obj, _I.prototype);
+    } catch(e) {}
+    return obj;
   };
   // F6 (2026-11-08): offset teks canvas per profil (deterministik dari seed).
   // Dipakai fillText/strokeText — noise piksel di toDataURL/getImageData
@@ -322,6 +350,16 @@ def spoof_js_worker(ident, timezone="Asia/Jakarta", locale=None, seed=None):
   const _WEBGL_TABLE = %s;
   let s = seed;
   const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return (s / 4294967296) - 0.5; };
+  // F3 (2026-12-04): noise fungsi murni (seed, indeks) — SAMA seperti main
+  // thread; dua panggilan pada sinyal sama -> noise sama.
+  const _noiseAt = (i) => {
+    let _h = (seed ^ (i * 2654435761)) >>> 0;
+    _h = (_h * 1664525 + 1013904223) >>> 0;
+    _h ^= _h >>> 15;
+    _h = (_h * 2246822519) >>> 0;
+    _h ^= _h >>> 13;
+    return ((_h >>> 0) / 4294967296) - 0.5;
+  };
   let _mp = (fn) => {};
   // toString trap — CLASS METHOD (lihat navigator.py section_tostring_trap).
   // F7 (2026-11-08): CROSS-REALM delegation, sama seperti main thread —
@@ -372,6 +410,15 @@ def spoof_js_worker(ident, timezone="Asia/Jakarta", locale=None, seed=None):
       Object.defineProperty(obj, prop, { get: _g, configurable: true });
     } catch(e) {}
   };
+  // F11 (2026-12-04): _proto — SAMA seperti main thread (instanceof harus
+  // true); interface dicari di realm worker (self).
+  const _proto = (obj, ifaceName) => {
+    try {
+      const _I = self[ifaceName];
+      if (_I && _I.prototype) Object.setPrototypeOf(obj, _I.prototype);
+    } catch(e) {}
+    return obj;
+  };
   // F6-rev (2026-11-08): +-1px — sama seperti main thread (offset 0.3px
   // tidak andal membedakan hash antar profil; lihat komentar di spoof_js).
   const _textDX = rnd() * 2.0;
@@ -410,19 +457,126 @@ def spoof_js_worker(ident, timezone="Asia/Jakarta", locale=None, seed=None):
       try {
         if (_WNProto) {
           const _origGetHE = (self.navigator.userAgentData && self.navigator.userAgentData.getHighEntropyValues) ? self.navigator.userAgentData.getHighEntropyValues.bind(self.navigator.userAgentData) : null;
-          const _uad = {
-            brands: [{ brand: 'Google Chrome', version: String(ident.chrome_ver || '') }, { brand: 'Chromium', version: String(ident.chrome_ver || '') }, { brand: 'Not-A.Brand', version: '99' }],
+          // F5 (2026-12-04): format SAMA PERSIS dengan main thread
+          // (navigator.py section_client_hints) — sebelumnya brands pakai
+          // versi penuh, fullVersionList = brands, platformVersion macOS
+          // '' (main: '14.5.0'), architecture selalu x86 (main Mac: arm).
+          const _wMajor = String(ident.chrome_ver || '').split('.')[0];
+          const _wFull = String(ident.chrome_ver || '');
+          const _wPv = (ident.platform === 'MacIntel' ? '14.5.0'
+            : ((ident.platform || '').indexOf('Linux') === 0 ? '' : '15.0.0'));
+          const _uad = _proto({
+            brands: [{ brand: 'Chromium', version: _wMajor }, { brand: 'Google Chrome', version: _wMajor }, { brand: 'Not_A Brand', version: '24' }],
             mobile: false,
             platform: (ident.platform === 'Win32' ? 'Windows' : (ident.platform === 'MacIntel' ? 'macOS' : 'Linux')),
             getHighEntropyValues: _nf(function() {
-              return Promise.resolve({ architecture: 'x86', bitness: '64', brands: _uad.brands, fullVersionList: _uad.brands, mobile: false, model: '', platform: _uad.platform, platformVersion: (ident.platform === 'Win32' ? '15.0.0' : ''), uaFullVersion: String(ident.chrome_ver || ''), wow64: false });
+              return Promise.resolve({ architecture: (ident.platform === 'MacIntel' ? 'arm' : 'x86'), bitness: '64', brands: _uad.brands, fullVersionList: [{ brand: 'Chromium', version: _wFull }, { brand: 'Google Chrome', version: _wFull }, { brand: 'Not-A.Brand', version: '99.0.0.0' }], mobile: false, model: '', platform: _uad.platform, platformVersion: _wPv, uaFullVersion: _wFull, wow64: false });
             }, 'getHighEntropyValues', 1)
-          };
+          }, 'NavigatorUAData');
           def(_WNProto, 'userAgentData', _uad, _WN);
         }
       } catch(e) {}
     }
   } catch(e) {}
+  // --- F5 (2026-12-04): sinyal yang dulu ketinggalan di worker ---
+  // Main thread di-spoof, worker melaporkan nilai asli = mismatch
+  // antar-realm yang bisa dibandingkan detector.
+  // devicePixelRatio (worker: asli 1; main: dpr identitas).
+  try {
+    const _WScopeProto = Object.getPrototypeOf(self);
+    const _WScope = _WScopeProto ? _WScopeProto.constructor : null;
+    if (_WScopeProto) def(_WScopeProto, 'devicePixelRatio', ident.dpr || 1, _WScope);
+  } catch(e) {}
+  // navigator.storage (worker: kuota asli; main: spoof turunan seed F15).
+  try {
+    const _WNProto2 = Object.getPrototypeOf(self.navigator);
+    const _WN2 = _WNProto2 ? _WNProto2.constructor : null;
+    if (_WNProto2) {
+      const _wQuota = (8 + (seed %% 57)) * 1073741824;
+      def(_WNProto2, 'storage', _proto({
+        estimate: _nf(function() { return Promise.resolve({ quota: _wQuota, usage: 0 }); }, 'estimate', 0),
+        persist: _nf(function() { return Promise.resolve(true); }, 'persist', 0),
+        persisted: _nf(function() { return Promise.resolve(true); }, 'persisted', 0)
+      }, 'StorageManager'), _WN2);
+      // navigator.gpu / WebGPU (worker: adapter SwiftShader asli; main:
+      // spoof dari ident). Derivasi vendor/arch/device/description sama
+      // seperti canvas_audio.section_webgpu (versi ringkas).
+      const _wgv = (ident.gpu_vendor || '').toLowerCase();
+      let _wwVendor = 'nvidia', _wwArch = 'ada', _wwDevice = '0x2704', _wwDesc = '';
+      if (_wgv.indexOf('apple') !== -1) { _wwVendor = 'apple'; _wwArch = 'metal-3'; _wwDevice = ''; _wwDesc = 'Apple M1'; }
+      else if (_wgv.indexOf('amd') !== -1 || _wgv.indexOf('ati') !== -1) { _wwVendor = 'amd'; _wwArch = 'rdna-3'; _wwDevice = '0x744c'; _wwDesc = 'AMD Radeon RX 7800 XT'; }
+      else if (_wgv.indexOf('intel') !== -1) { _wwVendor = 'intel'; _wwArch = 'gen-12lp'; _wwDevice = '0x9bc5'; _wwDesc = 'Intel(R) UHD Graphics 770'; }
+      else { const _wcls = ident.gpu_class || 'mid'; _wwArch = _wcls === 'high' ? 'ada' : (_wcls === 'igpu' ? 'turing' : 'ampere'); }
+      try {
+        const _wgr = ident.gpu_renderer || '';
+        let _wm = _wgr.match(/^ANGLE \([^,]+, (.+?) \(0x([0-9A-F]{8})\)/);
+        if (_wm) { _wwDesc = _wm[1].trim(); _wwDevice = '0x' + _wm[2].slice(4).toLowerCase(); }
+        else {
+          _wm = _wgr.match(/ANGLE Metal Renderer: ([^,]+)/);
+          if (_wm) { _wwDesc = _wm[1].trim(); _wwDevice = ''; }
+          else { _wm = _wgr.match(/^ANGLE \([^,]+, (.+?), OpenGL/); if (_wm) _wwDesc = _wm[1].trim(); }
+        }
+      } catch(e) {}
+      if (/RTX 5\d{3}/.test(_wwDesc)) _wwArch = 'blackwell';
+      else if (/RTX 4\d{3}/.test(_wwDesc)) _wwArch = 'lovelace';
+      else if (/RTX 3\d{3}/.test(_wwDesc)) _wwArch = 'ampere';
+      else if (/RTX 2\d{3}|GTX 16\d{2}/.test(_wwDesc)) _wwArch = 'turing';
+      else if (/RX 580|RX 590/.test(_wwDesc)) _wwArch = 'gcn-4';
+      else if (/RX 9060|RX 9070/.test(_wwDesc)) _wwArch = 'rdna-4';
+      else if (/8060S/.test(_wwDesc)) _wwArch = 'rdna-3';
+      else if (/RX 5\d{3}/.test(_wwDesc)) _wwArch = 'rdna-1';
+      else if (/RX 6\d{3}/.test(_wwDesc)) _wwArch = 'rdna-2';
+      else if (/RX 7\d{3}|780M|880M|890M/.test(_wwDesc)) _wwArch = 'rdna-3';
+      else if (/UHD Graphics 6[23]0|Iris\(R\) Plus Graphics 655/.test(_wwDesc)) _wwArch = 'gen-9';
+      else if (/UHD Graphics 7[37]0|Iris\(R\) Xe Graphics/.test(_wwDesc)) _wwArch = 'gen-12lp';
+      else if (/Arc\(TM\) 1[34]0V/.test(_wwDesc)) _wwArch = 'xe-2lpg';
+      else if (/Arc\(TM\) A(380|580|750|770)/.test(_wwDesc)) _wwArch = 'gen-12hp';
+      else if (/Arc\(TM\) B(580|570)/.test(_wwDesc)) _wwArch = 'xe-2hpg';
+      else if (/^Apple M[1-5]/.test(_wwDesc)) _wwArch = 'metal-3';
+      const _wcls2 = ident.gpu_class || 'mid';
+      const _wLimits = _proto((_wcls2 === 'high' || _wcls2 === 'apple')
+        ? { maxTextureDimension2D: 16384, maxTextureDimension3D: 2048, maxTextureArrayLayers: 2048, maxBindGroups: 4, maxBufferSize: 268435456, maxComputeWorkgroupSizeX: 1024, maxComputeInvocationsPerWorkgroup: 1024 }
+        : _wcls2 === 'igpu'
+        ? { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048, maxTextureArrayLayers: 256, maxBindGroups: 4, maxBufferSize: 134217728, maxComputeWorkgroupSizeX: 256, maxComputeInvocationsPerWorkgroup: 256 }
+        : { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048, maxTextureArrayLayers: 2048, maxBindGroups: 4, maxBufferSize: 268435456, maxComputeWorkgroupSizeX: 1024, maxComputeInvocationsPerWorkgroup: 1024 }, 'GPUSupportedLimits');
+      const _wInfo = _proto({ vendor: _wwVendor, architecture: _wwArch, device: _wwDevice, description: _wwDesc }, 'GPUAdapterInfo');
+      const _wFeatures = ['depth-clip-control', 'texture-compression-bc', 'indirect-first-instance', 'shader-f16'];
+      const _wMkAdapter = () => _proto({
+        info: _wInfo,
+        limits: _wLimits,
+        features: new Set(_wFeatures),
+        requestDevice: function(desc) {
+          return Promise.resolve(_proto({
+            queue: _proto({ submit: function() {}, onSubmittedWorkDone: function() { return Promise.resolve(); } }, 'GPUQueue'),
+            limits: _wLimits, features: this.features,
+            destroy: function() {}
+          }, 'GPUDevice'));
+        }
+      }, 'GPUAdapter');
+      def(_WNProto2, 'gpu', _proto({
+        requestAdapter: _nf(function(options) { return Promise.resolve(_wMkAdapter()); }, 'requestAdapter', 1)
+      }, 'GPU'), _WN2);
+    }
+  } catch(e) {}
+  // performance.memory (F4/F5: nilai turunan seed SAMA seperti main
+  // thread — worker dulu melaporkan nilai asli).
+  try {
+    if (self.performance && self.Performance) {
+      const _wPmTotal = 30000000 + (seed %% 20000000);
+      const _wPmUsed = 20000000 + (seed %% 10000000);
+      const _fWPM = _nf(function() { return {
+        jsHeapSizeLimit: 4294705152,
+        totalJSHeapSize: _wPmTotal,
+        usedJSHeapSize: _wPmUsed
+      }; }, 'get memory', 0, (t) => { try { return t instanceof Performance; } catch(e) { return false; } });
+      Object.defineProperty(Performance.prototype, 'memory', { get: _fWPM, configurable: true });
+    }
+  } catch(e) {}
+  // WebRTC di worker: dedicated worker punya RTCPeerConnection, tapi
+  // kebocoran IP ditangani flag browser --force-webrtc-ip-handling-policy
+  // (launcher build_launch_args, F1) yang berlaku untuk semua realm —
+  // tidak ada patch JS yang dibutuhkan (dan menghapus konstruktornya
+  // justru jadi tell).
   // --- Intl: semua constructor pakai LOCALE + TZ ---
   try {
     const _wrapIntl = (RealCtor, fixOpts) => {

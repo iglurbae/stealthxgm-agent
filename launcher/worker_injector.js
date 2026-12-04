@@ -2,6 +2,15 @@
 /**
  * worker_injector.js — CDP worker injector untuk StealthXGM (F6, 2026-11-08).
  *
+ * v5 (2026-12-04, audit leak F6): (a) target ditandai injected HANYA
+ *   sesudah evaluate sukses (sebelumnya sebelum — gagal = tidak pernah
+ *   di-retry oleh polling); (b) resume selalu di finally pada
+ *   explicitWorker/handleAttached (sebelumnya inject gagal = worker
+ *   ter-pause selamanya); (c) EVALUATE DULU dengan timeout pendek saat
+ *   worker ter-pause, fallback resume+150ms+evaluate hanya bila timeout
+ *   — menutup race v4 untuk kasus umum dedicated worker sambil
+ *   mempertahankan fallback SW dari F7.
+ *
  * v4 (2026-11-08, F7 attempt 1/3 service worker): RESUME-BEFORE-EVALUATE
  *   di handleAttached. Bukti F7: SW target 350E0863 ter-pause
  *   (waitingForDebugger=true) lalu Runtime.evaluate TIMEOUT 10 detik —
@@ -102,7 +111,7 @@ function isWorkerType(t) {
 async function main() {
   const args = parseArgs();
   const workerJs = fs.readFileSync(args.jsFile, 'utf8');
-  log(`start v4: port ${args.port}, js ${args.jsFile} (${workerJs.length} char)`);
+  log(`start v5: port ${args.port}, js ${args.jsFile} (${workerJs.length} char)`);
 
   // Tunggu debug port + ambil browser WebSocket URL.
   let wsUrl = '';
@@ -123,7 +132,7 @@ async function main() {
   const attachingPages = new Set(); // page targetId yang sedang di-attach
   let ready = false;
 
-  function send(method, params, sessionId) {
+  function send(method, params, sessionId, timeoutMs) {
     return new Promise((resolve, reject) => {
       const id = ++msgId;
       pending.set(id, { resolve, reject });
@@ -133,26 +142,36 @@ async function main() {
       catch (e) { pending.delete(id); reject(e); }
       setTimeout(() => {
         if (pending.has(id)) { pending.delete(id); reject(new Error('cdp timeout ' + method)); }
-      }, 10000);
+      }, timeoutMs || 10000);
     });
   }
 
   // Inject worker JS ke sebuah worker session. Return true bila evaluasi
   // jalan tanpa exception. Idempotent (worker JS punya guard sxgw).
-  async function injectWorker(sessionId, targetId, type) {
+  // F6 (2026-12-04): target ditandai injected HANYA sesudah evaluate
+  // sukses. Sebelumnya ditandai SEBELUM evaluate — evaluate gagal/timeout
+  // = worker tetap "sudah di-inject" dan polling tidak pernah retry
+  // (bug nyata, akar flake F11). injectingWorkers mencegah inject ganda
+  // yang berjalan bersamaan.
+  const injectingWorkers = new Set();
+  async function injectWorker(sessionId, targetId, type, timeoutMs) {
     if (injectedWorkers.has(targetId)) return true;
-    injectedWorkers.add(targetId);
+    if (injectingWorkers.has(targetId)) return false;
+    injectingWorkers.add(targetId);
     try {
-      const r = await send('Runtime.evaluate', { expression: workerJs, awaitPromise: false, returnByValue: false }, sessionId);
+      const r = await send('Runtime.evaluate', { expression: workerJs, awaitPromise: false, returnByValue: false }, sessionId, timeoutMs);
       if (r && r.exceptionDetails) {
         log(`worker ${type} ${targetId.slice(0, 8)}… evaluate EXCEPTION: ${JSON.stringify(r.exceptionDetails).slice(0, 300)}`);
         return false;
       }
+      injectedWorkers.add(targetId);
       log(`worker ${type} injected (target ${targetId.slice(0, 8)}…)`);
       return true;
     } catch (e) {
       log(`worker ${type} inject error: ${e.message}`);
       return false;
+    } finally {
+      injectingWorkers.delete(targetId);
     }
   }
 
@@ -175,16 +194,21 @@ async function main() {
   // Jalur (2): explicit attach ke worker + inject + resume (v3: resume
   // SELALU dipanggil best-effort — worker yang ter-pause tapi lolos
   // dari jalur (1) macet selamanya bila tidak di-resume di sini).
+  // F6 (2026-12-04): resume di finally — sebelumnya resume hanya bila
+  // inject sukses; inject gagal = worker ter-pause selamanya (hang).
   async function explicitWorker(targetId, type) {
     if (injectedWorkers.has(targetId)) return;
+    let sessionId = null;
     try {
-      const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-      const ok = await injectWorker(sessionId, targetId, type + ' (explicit)');
-      if (ok) {
-        await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
-      }
+      const r = await send('Target.attachToTarget', { targetId, flatten: true });
+      sessionId = r.sessionId;
+      await injectWorker(sessionId, targetId, type + ' (explicit)');
     } catch (e) {
       log(`explicitWorker ${type} ${targetId.slice(0, 8)}… gagal: ${e.message}`);
+    } finally {
+      if (sessionId) {
+        await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+      }
     }
   }
 
@@ -210,17 +234,32 @@ async function main() {
     const targetId = (targetInfo && targetInfo.targetId) || '';
     if (!isWorkerType(type)) return; // page/non-worker: bukan urusan kita
     try {
-      // v4: resume DULU bila ter-pause — Runtime.evaluate timeout bila
-      // worker masih ter-pause di startup (terbukti SW 350E0863, F7).
+      // F6 (2026-12-04): EVALUATE DULU dengan timeout pendek saat worker
+      // masih ter-pause — menutup race v4 (resume+150ms membiarkan script
+      // top-level worker jalan tanpa spoof; worker yang snapshot
+      // navigator.* saat load menangkap nilai asli — akar flake F11).
+      // Bila evaluate-dulu timeout/gagal (kasus SW F7: Runtime belum
+      // responsif saat ter-pause), fallback ke jalur v4: resume + 150ms
+      // + evaluate. Worker JS idempotent (guard sxgw), jadi evaluate
+      // yang telat selesai sesudah timeout tetap aman.
+      let ok = false;
       if (waitingForDebugger) {
-        await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 150));
-        log(`worker ${type} resumed-before-inject (target ${targetId.slice(0, 8)}…)`);
+        ok = await injectWorker(sessionId, targetId, type + ' (paused)', 1500);
+        if (!ok) {
+          await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+          await new Promise((r) => setTimeout(r, 150));
+          log(`worker ${type} resumed-before-inject fallback (target ${targetId.slice(0, 8)}…)`);
+          ok = await injectWorker(sessionId, targetId, type);
+        }
+      } else {
+        ok = await injectWorker(sessionId, targetId, type);
       }
-      await injectWorker(sessionId, targetId, type);
+      // Resume SELALU (finally-equivalent): worker ter-pause yang gagal
+      // di-inject tidak boleh macet selamanya.
       await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
     } catch (e) {
       log(`handleAttached ${type} error: ${e.message}`);
+      await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
     }
   }
 
@@ -238,9 +277,9 @@ async function main() {
         // Jangan await satu-satu terlalu lama; armPage cepat.
         await armPage(p.targetId);
       }
-      fs.writeFileSync(args.readyFile, JSON.stringify({ ready: true, at: new Date().toISOString(), js_length: workerJs.length, version: 4 }));
+      fs.writeFileSync(args.readyFile, JSON.stringify({ ready: true, at: new Date().toISOString(), js_length: workerJs.length, version: 5 }));
       ready = true;
-      log('ready (v4)');
+      log('ready (v5)');
       // v3: polling penangkap worker yang terlewat event (tiap 2 detik).
       setInterval(() => { pollWorkers().catch(() => {}); }, 2000);
     } catch (e) {

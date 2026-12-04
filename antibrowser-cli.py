@@ -937,7 +937,8 @@ def main():
     c = sub.add_parser("kernel-register", help="daftarkan binary browser yang sudah ada (F3-4)")
     c.add_argument("path")
     c.add_argument("--name", default="")
-    c.add_argument("--engine", default="chromium", choices=["chromium", "firefox"])
+    # F14 (2026-12-04): Chromium-only — pilihan firefox dihapus.
+    c.add_argument("--engine", default="chromium", choices=["chromium"])
     c = sub.add_parser("kernel-default", help="jadikan kernel default (F3-4)")
     c.add_argument("id")
     c = sub.add_parser("kernel-remove", help="hapus kernel terdaftar (F3-4)")

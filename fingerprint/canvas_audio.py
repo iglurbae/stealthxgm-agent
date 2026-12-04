@@ -157,10 +157,12 @@ def section_canvas_todataurl() -> str:
     const _f1 = _nf(function(arr) { g.call(this, arr); noise(arr, 0.01); }, 'getFloatFrequencyData', 1);
     AnalyserNode.prototype.getFloatFrequencyData = _f1;
     const t = AnalyserNode.prototype.getByteTimeDomainData;
+    // F3 (2026-12-04): _noiseAt(i) fungsi murni (seed, indeks) — bukan
+    // rnd() sekuensial; dua panggilan pada sinyal sama -> hasil sama.
     const _f2 = _nf(function(arr) {
       t.call(this, arr);
       for (let i = 0; i < arr.length; i++)
-        arr[i] = Math.max(0, Math.min(255, arr[i] + Math.round(rnd() * 1.5)));
+        arr[i] = Math.max(0, Math.min(255, arr[i] + Math.round(_noiseAt(i) * 1.5)));
     }, 'getByteTimeDomainData', 1);
     AnalyserNode.prototype.getByteTimeDomainData = _f2;
   }
@@ -469,13 +471,17 @@ def section_webgpu() -> str:
             maxTextureArrayLayers: 2048, maxBindGroups: 4,
             maxBufferSize: 268435456, maxComputeWorkgroupSizeX: 1024,
             maxComputeInvocationsPerWorkgroup: 1024 };
-      const _info = { vendor: _wVendor, architecture: _wArch,
-                      device: _wDevice, description: _wDesc };
+      // F11 (2026-12-04): _proto di semua objek WebGPU spoof — instanceof
+      // GPU/GPUAdapter/GPUAdapterInfo/GPUSupportedLimits/GPUDevice/
+      // GPUQueue harus true seperti Chrome asli.
+      const _info = _proto({ vendor: _wVendor, architecture: _wArch,
+                      device: _wDevice, description: _wDesc }, 'GPUAdapterInfo');
+      const _limitsP = _proto(_limits, 'GPUSupportedLimits');
       const _features = ['depth-clip-control', 'texture-compression-bc',
                          'indirect-first-instance', 'shader-f16'];
-      const _mkAdapter = () => ({
+      const _mkAdapter = () => _proto({
         info: _info,
-        limits: _limits,
+        limits: _limitsP,
         // F7 (2026-11-08): HARUS Set asli — CreepJS handleInfo memanggil
         // [...features.values()]; objek {has} lama melempar TypeError,
         // Promise.all Navigator reject, userAgentData + permissions +
@@ -483,17 +489,17 @@ def section_webgpu() -> str:
         // .size seperti GPUSupportedFeatures asli.
         features: new Set(_features),
         requestDevice: function(desc) {
-          return Promise.resolve({
-            queue: { submit: function() {}, onSubmittedWorkDone: function() { return Promise.resolve(); } },
-            limits: _limits, features: this.features,
+          return Promise.resolve(_proto({
+            queue: _proto({ submit: function() {}, onSubmittedWorkDone: function() { return Promise.resolve(); } }, 'GPUQueue'),
+            limits: _limitsP, features: this.features,
             destroy: function() {},
-          });
+          }, 'GPUDevice'));
         },
-      });
+      }, 'GPUAdapter');
       const _f = _nf(function(options) { return Promise.resolve(_mkAdapter()); }, 'requestAdapter', 1);
       // F6 (2026-11-08): def() — getter di Navigator.prototype (dulu own
       // property di instance navigator).
-      def(Navigator.prototype, 'gpu', { requestAdapter: _f }, Navigator);
+      def(Navigator.prototype, 'gpu', _proto({ requestAdapter: _f }, 'GPU'), Navigator);
     } catch(e) {}
   })();
 """

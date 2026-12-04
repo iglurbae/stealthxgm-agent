@@ -145,11 +145,12 @@ def section_languages() -> str:
   def(Navigator.prototype, 'onLine', true, Navigator);
   // screen orientation
   try {
-    def(Screen.prototype, 'orientation', {
+    // F11 (2026-12-04): _proto — instanceof ScreenOrientation harus true.
+    def(Screen.prototype, 'orientation', _proto({
       angle: 0, type: 'landscape-primary',
       onchange: null,
       addEventListener: function(){}, removeEventListener: function(){}
-    }, Screen);
+    }, 'ScreenOrientation'), Screen);
   } catch(e) {}
   // Web Share API stub (lihat komentar di atas)
   try {
@@ -180,16 +181,22 @@ def section_storage() -> str:
   // instance -> queryLies 9-12 lie + 'failed undefined properties').
   // navigator.storage
   try {
-    const _fEst = _nf(function() { return Promise.resolve({quota: 10737418240, usage: 0}); }, 'estimate', 0);
+    // F15 (2026-12-04): kuota turunan seed (bucket 8-64 GiB) — sebelumnya
+    // konstan 10 GiB untuk semua profil (tell lintas profil). usage tetap
+    // 0: tidak bisa dilacak jujur tanpa patch StorageManager penuh
+    // (keterbatasan yang diketahui).
+    const _quota = (8 + (seed %% 57)) * 1073741824;
+    const _fEst = _nf(function() { return Promise.resolve({quota: _quota, usage: 0}); }, 'estimate', 0);
     const _fPer = _nf(function() { return Promise.resolve(true); }, 'persist', 0);
     const _fPed = _nf(function() { return Promise.resolve(true); }, 'persisted', 0);
-    def(Navigator.prototype, 'storage', { estimate: _fEst, persist: _fPer, persisted: _fPed }, Navigator);
+    // F11 (2026-12-04): _proto — instanceof StorageManager harus true.
+    def(Navigator.prototype, 'storage', _proto({ estimate: _fEst, persist: _fPer, persisted: _fPed }, 'StorageManager'), Navigator);
   } catch(e) {}
   // navigator.mediaCapabilities
   try {
     const _fDec = _nf(function() { return Promise.resolve({supported: true, smooth: true, powerEfficient: true}); }, 'decodingInfo', 1);
     const _fEnc = _nf(function() { return Promise.resolve({supported: true, smooth: true, powerEfficient: true}); }, 'encodingInfo', 1);
-    def(Navigator.prototype, 'mediaCapabilities', { decodingInfo: _fDec, encodingInfo: _fEnc }, Navigator);
+    def(Navigator.prototype, 'mediaCapabilities', _proto({ decodingInfo: _fDec, encodingInfo: _fEnc }, 'MediaCapabilities'), Navigator);
   } catch(e) {}
 
 """
@@ -204,12 +211,13 @@ def section_battery() -> str:
   // seed dari header (selalu ada).
   try {
     const battLevel = 0.65 + (seed %% 30) / 100;
-    const _fBat = _nf(function() { return Promise.resolve({
+    // F11 (2026-12-04): _proto — instanceof BatteryManager harus true.
+    const _fBat = _nf(function() { return Promise.resolve(_proto({
       charging: true, chargingTime: 0,
       dischargingTime: Infinity, level: battLevel,
       onchargingchange: null, onlevelchange: null,
       addEventListener: function(){}, removeEventListener: function(){}
-    }); }, 'getBattery', 0);
+    }, 'BatteryManager')); }, 'getBattery', 0);
     Navigator.prototype.getBattery = _fBat;
   } catch(e) {}
 
@@ -227,8 +235,9 @@ def section_enumerate_devices() -> str:
       const origEnum = navigator.mediaDevices.enumerateDevices;
       const _fED = _nf(async function() {
         const devices = await origEnum.call(this);
-        return devices.map(d => ({ deviceId: d.deviceId, kind: d.kind, label: '', groupId: d.groupId,
-                                   toJSON: d.toJSON ? d.toJSON.bind(d) : undefined }));
+        // F11 (2026-12-04): _proto — instanceof MediaDeviceInfo harus true.
+        return devices.map(d => _proto({ deviceId: d.deviceId, kind: d.kind, label: '', groupId: d.groupId,
+                                   toJSON: d.toJSON ? d.toJSON.bind(d) : undefined }, 'MediaDeviceInfo'));
       }, 'enumerateDevices', 0);
       MediaDevices.prototype.enumerateDevices = _fED;
     }
@@ -264,12 +273,16 @@ def section_client_hints() -> str:
         architecture: _arch, bitness: '64', model: '',
         platform: _chPlatform,
         platformVersion: _pv, uaFullVersion: _chFullVer,
+        // F16 (2026-12-04): fullVersionList harus memuat SEMUA brand
+        // termasuk Not-A.Brand (Chrome asli begitu; sebelumnya hanya 2).
         fullVersionList: [
           { brand: 'Chromium', version: _chFullVer },
-          { brand: 'Google Chrome', version: _chFullVer }
+          { brand: 'Google Chrome', version: _chFullVer },
+          { brand: 'Not-A.Brand', version: '99.0.0.0' }
         ]
       }); }, 'getHighEntropyValues', 1);
-    def(Navigator.prototype, 'userAgentData', {
+    // F11 (2026-12-04): _proto — instanceof NavigatorUAData harus true.
+    def(Navigator.prototype, 'userAgentData', _proto({
       brands: [
         { brand: 'Chromium', version: _chromeMajor },
         { brand: 'Google Chrome', version: _chromeMajor },
@@ -278,7 +291,7 @@ def section_client_hints() -> str:
       mobile: isMobile,
       platform: _chPlatform,
       getHighEntropyValues: _fGHE
-    }, Navigator);
+    }, 'NavigatorUAData'), Navigator);
   } catch(e) {}
 
 """
@@ -387,8 +400,9 @@ def section_voices() -> str:
       // F6 (2026-11-08): _nf + definisi di SpeechSynthesis.prototype
       // (dulu own property di instance speechSynthesis).
       const _fV = _nf(function() {
-        return VOICES.map(v => ({ ...v, default: v.lang === 'en-US',
-          localService: true, voiceURI: v.name }));
+        // F11 (2026-12-04): _proto — instanceof SpeechSynthesisVoice.
+        return VOICES.map(v => _proto({ ...v, default: v.lang === 'en-US',
+          localService: true, voiceURI: v.name }, 'SpeechSynthesisVoice'));
       }, 'getVoices', 0);
       SpeechSynthesis.prototype.getVoices = _fV;
     } catch(e) {}
@@ -403,15 +417,25 @@ def section_perf_memory() -> str:
   // --- M5 (RND 2026-11-03): performance.memory ---
   // F6 (2026-11-08): getter _nf + di Performance.prototype (dulu own
   // property di instance performance). Receiver check: this instanceof
-  // Performance. Nilai tetap fresh per akses (seperti Chrome asli).
+  // Performance.
+  // F4 (2026-12-04): nilai di-cache per page-load, turunan seed (formula
+  // SAMA dengan worker — spoof_js_worker di _core.py), dengan pertumbuhan
+  // kecil monoton. Sebelumnya diacak rnd() tiap akses (bisa TURUN — heap
+  // asli tidak begitu) dan worker melaporkan nilai asli.
   (() => {
     try {
       if (performance.memory) {
-        const _fPM = _nf(function() { return {
-          jsHeapSizeLimit: 4294705152,
-          totalJSHeapSize: 30000000 + ((rnd() * 20000000) | 0),
-          usedJSHeapSize: 20000000 + ((rnd() * 10000000) | 0)
-        }; }, 'get memory', 0, (t) => { try { return t instanceof Performance; } catch(e) { return false; } });
+        const _pmTotal = 30000000 + (seed %% 20000000);
+        const _pmUsed = 20000000 + (seed %% 10000000);
+        let _pmTick = 0;
+        const _fPM = _nf(function() {
+          if (_pmTick < 1000) _pmTick++;
+          return {
+            jsHeapSizeLimit: 4294705152,
+            totalJSHeapSize: _pmTotal + _pmTick * 1024,
+            usedJSHeapSize: _pmUsed + _pmTick * 512
+          };
+        }, 'get memory', 0, (t) => { try { return t instanceof Performance; } catch(e) { return false; } });
         Object.defineProperty(Performance.prototype, 'memory', { get: _fPM, configurable: true });
       }
     } catch(e) {}
@@ -457,6 +481,9 @@ def section_datetostring() -> str:
         'Europe/Rome': 'Central European Standard Time',
         'Europe/Lisbon': 'Western European Standard Time',
         'Europe/Stockholm': 'Central European Standard Time',
+        // F8 (2026-12-04): Europe/Warsaw dulu hilang — Date.toString()
+        // mencetak (Europe/Warsaw) alih-alih nama zona asli.
+        'Europe/Warsaw': 'Central European Standard Time',
         'Australia/Sydney': 'Australian Eastern Standard Time',
         'Pacific/Auckland': 'New Zealand Standard Time',
         'Africa/Johannesburg': 'South Africa Standard Time',

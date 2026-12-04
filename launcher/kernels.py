@@ -14,10 +14,12 @@ Sumber unduhan: Chrome for Testing (CfT) — endpoint resmi Google:
   chrome-linux64.zip (binary "chrome" lengkap, bukan headless-shell).
 Tidak ada tool/service berbayar; unduhan langsung dari Google.
 
-Slot Firefox: registry + resolve + launch mendukung engine firefox
-(binary didaftarkan manual). Unduh OTOMATIS Firefox BELUM didukung
-(tidak ada endpoint CfT sepadan yang di-wire) — daftar binary Firefox
-yang sudah terpasang via register_kernel(engine="firefox").
+Chromium-ONLY (F14, 2026-12-04): slot Firefox DITUTUP. Seluruh lapisan
+spoof StealthXGM adalah CDP + flag Chromium; kernel Firefox yang
+terdaftar bisa ter-resolve dan di-launch dengan argumen Chromium (rusak
++ bocor). register_kernel menolak engine selain "chromium" dan
+resolve_kernel_chrome melewati entry non-chromium yang mungkin masih
+tersimpan di registry lama.
 
 Registry: gui/data/kernels.json {"default": id|None, "kernels": {...}}.
 Binary unduhan: <repo>/kernels/<version>/chrome-linux64/chrome.
@@ -54,9 +56,11 @@ REGISTRY_FILE = os.path.join(_GUI_DIR, "data", "kernels.json")
 DOWNLOADS_FILE = os.path.join(_GUI_DIR, "data", "kernel_downloads.json")
 
 CHROME_PLATFORMS = ("linux64",)
-FIREFOX_DOWNLOAD_NOTE = ("unduh otomatis Firefox belum didukung — "
-                         "daftarkan binary Firefox yang sudah terpasang "
-                         "via register_kernel(engine='firefox')")
+# F14 (2026-12-04): Firefox tidak didukung (Chromium-only). Konstanta
+# dipertahankan untuk kompatibilitas import; isinya kini penjelasan.
+FIREFOX_DOWNLOAD_NOTE = ("Firefox tidak didukung — StealthXGM "
+                         "Chromium-only (lihat README 'Versi Chromium "
+                         "yang didukung')")
 
 
 def _load_registry():
@@ -125,10 +129,16 @@ def get_default_kernel():
 def register_kernel(path, name=None, engine="chromium"):
     """Daftarkan binary browser yang sudah ada di disk. Return entry.
     Raise ValueError bila path tidak ada / bukan executable / versi tak
-    terdeteksi. engine: "chromium" | "firefox"."""
+    terdeteksi.
+
+    F14 (2026-12-04): Chromium-ONLY. StealthXGM hanya mendukung Chromium
+    (seluruh lapisan spoof = CDP + flag Chromium; lihat README "Versi
+    Chromium yang didukung"). Slot Firefox ditutup: kernel Firefox yang
+    terdaftar bisa ter-resolve dan di-launch dengan argumen Chromium
+    (rusak + bocor). engine selain "chromium" ditolak."""
     engine = (engine or "chromium").lower()
-    if engine not in ("chromium", "firefox"):
-        raise ValueError("engine harus 'chromium' atau 'firefox'")
+    if engine != "chromium":
+        raise ValueError("engine harus 'chromium' (StealthXGM Chromium-only)")
     if not path or not os.path.isfile(path):
         raise ValueError(f"binary tidak ditemukan: {path}")
     if not os.access(path, os.X_OK):
@@ -192,16 +202,23 @@ def remove_kernel(kid):
 
 def resolve_kernel_chrome(profile):
     """Path binary untuk profil: kernel pilihan profil > kernel default >
-    None (pemanggil fallback ke find_chrome). Return path atau None."""
+    None (pemanggil fallback ke find_chrome). Return path atau None.
+
+    F14 (2026-12-04): entry dengan engine != "chromium" DILEWATI —
+    registry lama bisa masih menyimpan entry Firefox; entry seperti itu
+    tidak boleh pernah di-resolve sebagai binary launch (akan dijalankan
+    dengan argumen Chromium)."""
     if not isinstance(profile, dict):
         return None
     kid = profile.get("kernel")
     if kid and kid != "system":
         entry = get_kernel(kid)
-        if entry and os.path.isfile(entry["path"]):
+        if entry and (entry.get("engine") or "chromium") == "chromium" \
+                and os.path.isfile(entry["path"]):
             return entry["path"]
     default = get_default_kernel()
-    if default and os.path.isfile(default["path"]):
+    if default and (default.get("engine") or "chromium") == "chromium" \
+            and os.path.isfile(default["path"]):
         return default["path"]
     return None
 

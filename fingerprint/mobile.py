@@ -177,7 +177,7 @@ try {{
         getHighEntropyValues: _fGHE
     }}; }};
     try {{ Object.defineProperty(_fUAD, 'name', {{ value: 'get userAgentData', configurable: true }}); }} catch(e) {{}}
-    Object.defineProperty(navigator, 'userAgentData', {{get: _fUAD, configurable: true}});
+    Object.defineProperty(Object.getPrototypeOf(navigator), 'userAgentData', {{get: _fUAD, configurable: true}});
     _mpm(_fUAD);
 }} catch (e) {{}}
 """
@@ -189,7 +189,7 @@ try {{
 try {
     const _fUADh = function() { return undefined; };
     try { Object.defineProperty(_fUADh, 'name', { value: 'get userAgentData', configurable: true }); } catch(e) {}
-    Object.defineProperty(navigator, 'userAgentData', {get: _fUADh, configurable: true});
+    Object.defineProperty(Object.getPrototypeOf(navigator), 'userAgentData', {get: _fUADh, configurable: true});
     _mpm(_fUADh);
 } catch (e) {}
 """
@@ -222,25 +222,32 @@ try {
       }
       return _oTS.call(this);
     };
+    // F18 (2026-12-04): trap WAJIB menandai dirinya sendiri — sebelumnya
+    // Function.prototype.toString.toString() membocorkan source trap.
+    _ps.add(Function.prototype.toString);
     window.__markPatched = (fn) => { try { _ps.add(fn); } catch(e) {} };
   } catch(e) {}
 })();
 const _mpm = (fn) => { try { if (window.__markPatched) window.__markPatched(fn); } catch(e) {} };
 """ % (d.get('model'), d.get('os_version'), d.get('chipset'))
 
+    # F18 (2026-12-04): getter di PROTOTYPE, bukan instance — own property
+    # di instance navigator/screen/window adalah tell (Chrome asli:
+    # accessor di prototype). Object.getPrototypeOf(...) paling robust
+    # lintas realm (pola sama seperti spoof_js_worker).
     _getters = "\n".join([
-        _mg("userAgent", "navigator", _json.dumps(d.get('_ua', ''))),
-        _mg("maxTouchPoints", "navigator", str(d.get('max_touch_points', 5))),
-        _mg("hardwareConcurrency", "navigator", str(d.get('hw', 8))),
-        _mg("deviceMemory", "navigator", str(d.get('mem', 4))),
-        _mg("platform", "navigator", _json.dumps(d.get('platform', ''))),
-        _mg("width", "screen", str(vp_w)),
-        _mg("height", "screen", str(vp_h)),
-        _mg("availWidth", "screen", str(avail_w)),
-        _mg("availHeight", "screen", str(avail_h)),
-        _mg("colorDepth", "screen", str(d.get('color_depth', 24))),
-        _mg("pixelDepth", "screen", str(d.get('pixel_depth', 24))),
-        _mg("devicePixelRatio", "window", str(d.get('dpr', 2))),
+        _mg("userAgent", "Object.getPrototypeOf(navigator)", _json.dumps(d.get('_ua', ''))),
+        _mg("maxTouchPoints", "Object.getPrototypeOf(navigator)", str(d.get('max_touch_points', 5))),
+        _mg("hardwareConcurrency", "Object.getPrototypeOf(navigator)", str(d.get('hw', 8))),
+        _mg("deviceMemory", "Object.getPrototypeOf(navigator)", str(d.get('mem', 4))),
+        _mg("platform", "Object.getPrototypeOf(navigator)", _json.dumps(d.get('platform', ''))),
+        _mg("width", "Object.getPrototypeOf(screen)", str(vp_w)),
+        _mg("height", "Object.getPrototypeOf(screen)", str(vp_h)),
+        _mg("availWidth", "Object.getPrototypeOf(screen)", str(avail_w)),
+        _mg("availHeight", "Object.getPrototypeOf(screen)", str(avail_h)),
+        _mg("colorDepth", "Object.getPrototypeOf(screen)", str(d.get('color_depth', 24))),
+        _mg("pixelDepth", "Object.getPrototypeOf(screen)", str(d.get('pixel_depth', 24))),
+        _mg("devicePixelRatio", "Object.getPrototypeOf(window)", str(d.get('dpr', 2))),
     ])
 
     _orient_js = ""
@@ -248,9 +255,9 @@ const _mpm = (fn) => { try { if (window.__markPatched) window.__markPatched(fn);
         _orient_js = "\n".join([
             "if (screen.orientation) {",
             "    try {",
-            "        " + _mg("type", "screen.orientation",
+            "        " + _mg("type", "Object.getPrototypeOf(screen.orientation)",
                             _json.dumps(d.get('screen_orientation', 'portrait-primary'))).replace("\n", "\n        "),
-            "        " + _mg("angle", "screen.orientation",
+            "        " + _mg("angle", "Object.getPrototypeOf(screen.orientation)",
                             str(d.get('orientation_angle', 0))).replace("\n", "\n        "),
             "    } catch (e) {}",
             "}",

@@ -202,6 +202,71 @@ python3 antibrowser-cli.py kernel-download 156.0.8078.4
 python3 antibrowser-cli.py kernel-default <id>         # jadikan default
 ```
 
+### Versi Chromium yang didukung
+
+StealthXGM **Chromium-only** — tidak ada jalur Firefox (slot Firefox di
+kernel manager ditutup; `register_kernel` menolak engine selain
+`chromium` dan `resolve_kernel_chrome` melewati entry non-Chromium).
+Seluruh lapisan spoof adalah CDP + flag Chromium.
+
+Versi yang didukung resmi: **Chrome for Testing 152.0.7977.82** (dipin
+di `install.sh`, jadi kernel default). Alasan kenapa 152 yang dipilih:
+
+1. `--disable-blink-features=WebAudioRustFft` hanya bekerja di 152 —
+   mengembalikan jalur FFT PFFFT lama sehingga audio sum cocok allowlist
+   detector (terverifikasi: CreepJS 21/21 bersih di kernel 152). Di
+   kernel lebih baru (159) jalur FFT lama sudah dihapus, flag jadi no-op.
+2. Flag WebGL software (`--enable-unsafe-swiftshader`, `--use-gl=angle`,
+   `--use-angle=swiftshader`) + `--disable-accelerated-2d-canvas`
+   terukur bekerja di garis kernel ini.
+3. Semua permukaan CDP yang dipakai didukung: `addScriptToEvaluateOnNewDocument`,
+   `Target.setAutoAttach` + `waitForDebuggerOnStart` + `Runtime.evaluate`
+   (worker injector), MV3 content script `world=MAIN` (Chrome 111+).
+
+Kernel lain tetap bisa didaftarkan/diunduh, tapi status
+terverifikasi-bersih hanya berlaku untuk 152 — ganti kernel berarti
+verifikasi ulang semua detector. Trade-off jujur: patch keamanan 152
+lebih tua. Fallback `find_chrome()` (Chromium patchright/sistem) adalah
+best-effort: versi identitas disinkronkan ke binary real, tapi flag
+WebAudioRustFft hanya efektif di 152.
+
+Kebocoran IP WebRTC ditangani flag
+`--force-webrtc-ip-handling-policy=disable_non_proxied_udp` (semua
+profil, termasuk mobile): WebRTC tetap berfungsi, UDP hanya lewat proxy
+atau diblokir, tidak ada kandidat IP lokal.
+
+Ukuran jendela dipasang dari viewport identitas (`--window-size`,
+di-clamp ke ukuran layar klaim). Display Xvfb harus ≥ jendela tersebut —
+Chrome meng-clamp jendela ke display, jadi viewport yang lebih besar
+dari display Xvfb akan terpotong.
+
+### Known gaps
+
+Keterbatasan yang diketahui dan **belum** bisa diperbaiki tanpa aset
+eksternal (jujur, bukan dikarang):
+
+1. **40 font Windows absent** (Tahoma, Segoe UI, Consolas, Candara,
+   Corbel, Constantia, CJK MS Gothic/Meiryo/Yu Gothic, Segoe UI Emoji,
+   dll.) — tidak ada sumber gratis yang sah; font MS asli yang
+   terinstall: 10/50. `document.fonts.check` mengklaim font ada, tapi
+   pengukuran metrik asli tetap menangkapnya.
+2. **Base WebGL = SwiftShader** — sebagian `getExtension()`
+   mengembalikan null untuk ekstensi yang ada di daftar spoof. Butuh GPU
+   asli; rebuild Chromium tidak menciptakan GPU.
+3. **Detector live belum pernah diuji** — creepjs.org asli dan
+   IP/WebRTC terhadap server nyata belum diuji dari lingkungan
+   pengembangan (gateway memblokir TLS Chromium). Semua angka "bersih"
+   berasal dari detector lokal.
+4. **Service worker persisten dari sesi sebelumnya** bisa start sebelum
+   worker injector siap pada launch berikutnya (polling menangkapnya
+   sesudah top-level jalan). Tidak ada perbaikan deterministik tanpa
+   perubahan arsitektur; injector mempersempit jendelanya.
+5. **DPR render asli = 1** — spoof `devicePixelRatio` hanya di level JS;
+   seleksi srcset/CSS resolution memakai DPR asli (matchMedia di-patch,
+   jalur render tidak).
+6. **Kuota storage**: `usage` selalu 0 (kuota turunan seed per profil) —
+   tidak bisa dilacak jujur tanpa patch StorageManager penuh.
+
 ## Proxy
 
 Set per profil lewat `user/update`:

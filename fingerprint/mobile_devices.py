@@ -126,25 +126,32 @@ def mobile_gpu_spoof_js(soc: str) -> str:
     # Escape untuk JS string
     vendor_esc = vendor.replace("'", "\\'")
     renderer_esc = renderer.replace("'", "\\'")
+    # F18 (2026-12-04): getParameter dibungkus class-method (native-look —
+    # fungsi polos punya prototype/constructible = tell) + enum diperluas
+    # (VERSION/SHADING_LANGUAGE_VERSION string stabil Chrome di semua
+    # device; sebelumnya hanya 4 enum, sisanya nilai SwiftShader asli).
     return """
 (() => {
     const _gv = '%s';
     const _gr = '%s';
-    const spoofParam = (proto) => {
+    const spoofParam = (proto, isGL2) => {
         try {
             const orig = proto.prototype.getParameter;
-            proto.prototype.getParameter = function(p) {
+            const _cls = class { getParameter(p) {
                 if (p === 0x9245) return 'Google Inc. (' + _gv + ')';
                 if (p === 0x9246) return _gr;
                 if (p === 0x1F00) return 'WebKit';
                 if (p === 0x1F01) return 'WebKit WebGL';
+                if (p === 0x1F02) return isGL2 ? 'WebGL 2.0 (OpenGL ES 3.0 Chromium)' : 'WebGL 1.0 (OpenGL ES 2.0 Chromium)';
+                if (p === 0x8B8C) return isGL2 ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)' : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
                 return orig.call(this, p);
-            };
+            } };
+            proto.prototype.getParameter = _cls.prototype.getParameter;
             if (window.__markPatched) window.__markPatched(proto.prototype.getParameter);
         } catch(e) {}
     };
-    if (window.WebGLRenderingContext) spoofParam(WebGLRenderingContext);
-    if (window.WebGL2RenderingContext) spoofParam(WebGL2RenderingContext);
+    if (window.WebGLRenderingContext) spoofParam(WebGLRenderingContext, false);
+    if (window.WebGL2RenderingContext) spoofParam(WebGL2RenderingContext, true);
 })();
 """ % (vendor_esc, renderer_esc)
 
