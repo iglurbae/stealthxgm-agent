@@ -42,7 +42,7 @@ process, exposes a CDP debug port, and injects the fingerprint before page load.
 
 ## Profile isolation
 
-`~/workspace/antibrowser/browser_profiles/<pid>/` — dedicated
+`browser_profiles/<pid>/` (di root repo) — dedicated
 `--user-data-dir` per profile (cookies, history, extensions persist).
 
 ## Proxy per profile
@@ -107,4 +107,4 @@ limitation, documented in test):
 ## Does NOT touch
 
 `~/workspace/tools/bugbounty-hunt/stealth_browser/` (original) — the separate
-project only READS the copied fingerprint package under `~/workspace/antibrowser/`.
+project only READS the copied fingerprint package under this repo's `fingerprint/`.

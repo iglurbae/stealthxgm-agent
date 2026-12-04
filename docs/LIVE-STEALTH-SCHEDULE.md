@@ -19,7 +19,7 @@ native). Catatan: `'webdriver' in navigator` = True BY DESIGN (getter di
 
 ```cron
 # Senin 09:00 WIB — live stealth check lokal
-0 9 * * 1  cd /home/hatch/workspace/antibrowser && python3 tests/live_stealth_check.py >> tests/live-reports/cron.log 2>&1
+0 9 * * 1  cd /path/ke/stealthxgm-agent && python3 tests/live_stealth_check.py >> tests/live-reports/cron.log 2>&1
 ```
 
 Selain mingguan, jalankan juga: (1) setiap kali kode fingerprint

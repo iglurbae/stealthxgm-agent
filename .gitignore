@@ -25,3 +25,6 @@ rea-adspower/
 
 # P-16: laporan live stealth check (artefak per-run, bukan source)
 tests/live-reports/
+
+# Marker runtime installer (bukan source)
+.kernel152-default-done

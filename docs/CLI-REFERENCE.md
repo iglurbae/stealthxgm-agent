@@ -2,7 +2,7 @@
 
 Kontrol StealthXGM dari **cmd / termux** tanpa buka GUI. Murni Python stdlib — nggak perlu install apa-apa.
 
-File: `~/workspace/antibrowser/antibrowser-cli.py`
+File: `antibrowser-cli.py` (root repo ini)
 
 > CLI ngomong ke **Local API** (default port 50325). Pastikan API jalan — bisa dinyalakan dari GUI (tombol 🔌 API) atau via `api-start`.
 
@@ -79,7 +79,7 @@ python3 antibrowser-cli.py api-stop
 ## Contoh termux: bikin 10 akun sekaligus
 
 ```bash
-cd ~/workspace/antibrowser
+cd stealthxgm-agent
 
 # 1. Pastikan API jalan
 python3 antibrowser-cli.py api-start

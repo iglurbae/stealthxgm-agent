@@ -12,6 +12,8 @@ Penggunaan:
   python3 antibrowser-cli.py status             # status API + browser jalan
   python3 antibrowser-cli.py api-start          # nyalakan Local API
   python3 antibrowser-cli.py api-stop           # matikan Local API
+  (api-start/stop lewat GUI bila jalan; bila GUI mati, api-start menjalankan
+   gui/local_api.py langsung + pidfile, api-stop mematikannya dari pidfile)
 
 Opsi global:
   --port 50325        (default: baca dari gui/data/api_config.json)
@@ -25,9 +27,14 @@ Contoh termux (satu baris):
 import argparse
 import json
 import os
+import signal
+import subprocess
 import sys
+import time
 import urllib.request
 import urllib.parse
+
+__version__ = "1.0.0"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(HERE, "gui", "data", "api_config.json")
@@ -179,18 +186,95 @@ def cmd_status(a):
           f"{d.get('running_profiles',0)} browser aktif")
 
 
+API_PID_FILE = os.path.join(HERE, "gui", "data", "local_api.pid")
+
+
+def _api_port(a):
+    return a.port or load_cfg().get("port", 50325)
+
+
+def _start_local_api_direct(a):
+    """Fallback api-start: jalankan gui/local_api.py langsung (tanpa GUI).
+
+    Dipakai bila GUI (:5200) tidak jalan — mis. box hasil install.sh yang
+    hanya menyalakan Local API. Proses dilepas (detached) dan PID-nya
+    ditulis ke gui/data/local_api.pid supaya api-stop bisa mematikannya.
+    """
+    port = _api_port(a)
+    script = os.path.join(HERE, "gui", "local_api.py")
+    os.makedirs(os.path.dirname(API_PID_FILE), exist_ok=True)
+    log = open(os.path.join(HERE, "gui", "data", "local_api.log"), "ab")
+    proc = subprocess.Popen(
+        [sys.executable, script, "--port", str(port)],
+        cwd=HERE, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+        start_new_session=True)
+    with open(API_PID_FILE, "w") as f:
+        f.write(str(proc.pid))
+    for _ in range(15):
+        r = api_req("GET", "/api/v1/status",
+                    base=f"http://127.0.0.1:{port}", timeout=2)
+        if r.get("code") == 0:
+            return True, f"API jalan langsung (pid {proc.pid}, port {port})"
+        if proc.poll() is not None:
+            break
+        time.sleep(1)
+    return False, ("gagal menyalakan local_api langsung — "
+                   "cek gui/data/local_api.log")
+
+
+def _stop_local_api_direct():
+    """Fallback api-stop: matikan proses dari pidfile _start_local_api_direct."""
+    try:
+        with open(API_PID_FILE) as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return False, ("tidak ada pidfile local_api — bila API jalan via "
+                       "systemd, pakai: systemctl stop stealthxgm-api")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return False, f"tidak bisa mematikan pid {pid} (permission)"
+    try:
+        os.remove(API_PID_FILE)
+    except OSError:
+        pass
+    return True, f"API dimatikan (pid {pid})"
+
+
 def cmd_api_start(a):
     _, _, gui = resolve(a)
     r = api_req("POST", "/api/settings/api/start", {}, base=gui, raw=a.json)
+    if r.get("ok"):
+        if not a.json:
+            print("✅ API start")
+        return
+    if r.get("code") == -99:
+        # GUI tidak terjangkau — jalankan Local API langsung.
+        ok, msg = _start_local_api_direct(a)
+        if not a.json:
+            print(("✅ " if ok else "❌ ") + msg)
+        return
     if not a.json:
-        print("✅ API start" if r.get("ok") else "❌ " + r.get("msg", "gagal"))
+        print("❌ " + r.get("msg", "gagal"))
 
 
 def cmd_api_stop(a):
     _, _, gui = resolve(a)
     r = api_req("POST", "/api/settings/api/stop", {}, base=gui, raw=a.json)
+    if r.get("ok"):
+        if not a.json:
+            print("✅ API stop")
+        return
+    if r.get("code") == -99:
+        # GUI tidak terjangkau — matikan proses local_api dari pidfile.
+        ok, msg = _stop_local_api_direct()
+        if not a.json:
+            print(("✅ " if ok else "❌ ") + msg)
+        return
     if not a.json:
-        print("✅ API stop" if r.get("ok") else "❌ " + r.get("msg", "gagal"))
+        print("❌ " + r.get("msg", "gagal"))
 
 
 # ── P-18: RPA + fingerprint-check ─────────────────────────────────────────
@@ -792,6 +876,8 @@ def main():
     p.add_argument("--key", default=None)
     p.add_argument("--gui", default=GUI_URL)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--version", action="version",
+                   version=f"StealthXGM CLI {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("list", help="list profil")

@@ -111,7 +111,7 @@ Stdlib saja — jalan di termux / cmd tanpa install apa-apa.
 Otomatis baca port + key dari `gui/data/api_config.json`.
 
 ```bash
-cd ~/workspace/antibrowser   # sesuaikan path
+cd stealthxgm-agent   # folder repo ini
 
 python3 antibrowser-cli.py list
 python3 antibrowser-cli.py create --name "tokped1" --group "bugbounty"

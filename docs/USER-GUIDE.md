@@ -18,7 +18,7 @@ Browser kayak AdsPower tapi gratis & unlimited: tiap profil punya **identitas be
 ### Jalanin
 
 ```bash
-cd ~/workspace/antibrowser/gui
+cd stealthxgm-agent/gui
 
 # GUI + Local API (disarankan)
 python3 gui_launcher.py

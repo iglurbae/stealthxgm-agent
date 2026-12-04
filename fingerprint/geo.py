@@ -8,6 +8,14 @@ import random
 # dibuktikan langsung (python3 fingerprint/geo.py), bukan cuma via -m.
 # Tidak ada kode di luar yang impor new_identity/spoof_js dari geo.
 
+# CATATAN VERSI: tabel statis di bawah menyebut Chrome 154-156 sebagai
+# template identitas. Itu BUKAN klaim versi binary yang jalan — saat launch,
+# launcher menyinkronkan chrome_ver/UA identitas ke versi Chromium REAL dari
+# binary kernel yang dipakai (launcher/launcher.py:
+# sync_identity_chrome_version). Jadi kernel 152 tetap menyajikan UA 152.x
+# yang konsisten, apa pun angka di tabel ini. Untuk update kernel:
+#   python3 antibrowser-cli.py kernel-download [versi]
+# lalu set default: python3 antibrowser-cli.py kernel-default <id>
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",

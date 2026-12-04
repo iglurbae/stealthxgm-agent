@@ -59,7 +59,7 @@ Agent / script kamu
 
 ## Install cepat
 
-Di VPS Ubuntu 20.04/22.04 (root):
+Di VPS Ubuntu 20.04/22.04/24.04 (root):
 
 ```bash
 git clone https://github.com/iglurbae/stealthxgm-agent.git
@@ -68,22 +68,27 @@ sudo bash install.sh            # default target: /root/stealthxgm
 # atau: sudo bash install.sh /opt/stealthxgm
 ```
 
-Installer akan: install paket sistem (Python 3.9, Xvfb, library Chromium),
-salin kode, install dependensi Python, unduh kernel Chromium 152, tulis
-registry kernel, buat + enable systemd units (`xvfb`, `stealthxgm-api`),
-start keduanya, lalu verifikasi `GET /api/v1/status`.
+Installer akan: install paket sistem (Python 3 ≥3.9, Xvfb, library Chromium),
+salin kode, buat venv + install dependensi Python di dalamnya, unduh kernel
+Chromium 152, tulis registry kernel, buat + enable systemd units (`xvfb`,
+`stealthxgm-api`), start keduanya, lalu verifikasi `GET /api/v1/status`.
 
 ## Install manual
 
 1. Paket sistem:
    ```bash
-   apt-get install -y python3.9 python3.9-venv python3-pip xvfb unzip curl \
+   apt-get install -y python3 python3-venv python3-pip rsync xvfb unzip curl \
      libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
      libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
      libpango-1.0-0 libcairo2 libasound2 libatspi2.0-0 fonts-liberation
    ```
-2. Dependensi Python: `python3.9 -m pip install -r requirements.txt`
-   (Flask, playwright, websocket-client, requests).
+   Butuh Python ≥ 3.9 (default Ubuntu 22.04 = 3.10, 24.04 = 3.12).
+2. Dependensi Python di venv (menghindari blokir PEP 668 di Ubuntu 24.04):
+   ```bash
+   python3 -m venv venv
+   venv/bin/python -m pip install -r requirements.txt
+   ```
+   (Flask, playwright, patchright, websocket-client, requests).
 3. Kernel: unduh Chrome for Testing 152.0.7977.82
    (`https://storage.googleapis.com/chrome-for-testing-public/152.0.7977.82/linux64/chrome-linux64.zip`),
    ekstrak ke `kernels/152.0.7977.82/`, dan tulis `gui/data/kernels.json`
@@ -91,7 +96,7 @@ start keduanya, lalu verifikasi `GET /api/v1/status`.
 4. Jalankan Xvfb + API (atau pakai systemd units dari `install.sh`):
    ```bash
    Xvfb :99 -screen 0 1280x800x24 &
-   DISPLAY=:99 python3.9 gui/local_api.py --port 50325
+   DISPLAY=:99 venv/bin/python gui/local_api.py --port 50325
    ```
 
 ## Konsep inti
@@ -178,6 +183,24 @@ Folder `fingerprint/` menginjeksi override **sebelum** script halaman jalan:
 - **WebRTC**: diblokir/dibatasi agar IP asli tidak bocor lewat ICE.
 
 Detail flag: [`docs/FINGERPRINT-FLAGS.md`](docs/FINGERPRINT-FLAGS.md).
+
+### Sinkronisasi versi Chrome & update kernel
+
+Tabel UA statis di `fingerprint/geo.py` menyebut Chrome 154–156 sebagai
+**template** identitas — bukan klaim versi binary. Saat launch, launcher
+menyinkronkan `chrome_ver` + UA identitas ke versi Chromium **real** dari
+binary kernel yang dipakai (`sync_identity_chrome_version` di
+`launcher/launcher.py`), jadi halaman selalu melihat versi yang konsisten
+dengan binary yang jalan (kernel 152 → UA 152.x).
+
+Update kernel lewat CLI (registry di `gui/data/kernels.json`):
+
+```bash
+python3 antibrowser-cli.py kernel-list                 # kernel terdaftar
+python3 antibrowser-cli.py kernel-download             # unduh versi terbaru
+python3 antibrowser-cli.py kernel-download 156.0.8078.4
+python3 antibrowser-cli.py kernel-default <id>         # jadikan default
+```
 
 ## Proxy
 
@@ -292,12 +315,13 @@ curl -s http://127.0.0.1:50325/api/v1/status
 fingerprint/   engine fingerprint (WebGL, canvas, audio, geo, navigator)
 launcher/      launcher kernel + registry kernel
 gui/           Local API (local_api.py), manajemen profil, RPA
-network/       util jaringan
 vendor/        fingerprint mobile
-captcha/       helper captcha
+tests/         test suite (python3 tests/run_all.py)
 docs/          API.md, CLI-REFERENCE.md, FINGERPRINT-FLAGS.md, dll
+docs/dev-log/  log pengembangan historis (FIX-LOG-*, audit, laporan)
 install.sh     installer VPS (Ubuntu headless)
 requirements.txt
+LICENSE        MIT
 ```
 
 Data runtime (profil, sesi, API key, kernel binary) **tidak** ikut repo —
